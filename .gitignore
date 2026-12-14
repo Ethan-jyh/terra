@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+out/
+audio/*.ogg
+audio/*.wav
+audio/*.m4a
+*.mp4
+*.tar.gz

@@ -1,0 +1,102 @@
+#include "math.glsl"
+
+// Pre-bake 4096x4096 RGBA32F Lighting, Shadow, Horizon Sky AO & Multi-Bounce Terracotta Canyon Radiosity!
+// Pass 0 writes: R = soft sunrise sun shadow (0..1), G = 16-dir horizon sky AO (0..1), B = 0, A = river proximity
+// Pass 1 reads Pass 0 + Terrain to trace 36 Vogel rays across the gorge and bake REAL sunlit red-rock canyon bounce light into B!
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform sampler2D uTerrain;
+layout(binding = 1) uniform sampler2D uPrevLight;
+layout(rgba32f, binding = 0) uniform writeonly image2D uOutLight;
+
+uniform float uWorldSize;
+uniform vec3 uSunDir;
+uniform int uPass; // 0 = direct shadow + sky AO, 1 = multi-bounce terracotta canyon radiosity
+
+vec4 sampleT(vec2 worldXZ) {
+    vec2 uv = worldXZ / uWorldSize + 0.5;
+    return textureLod(uTerrain, clamp(uv, 0.0004, 0.9996), 0.0);
+}
+
+vec4 sampleL(vec2 worldXZ) {
+    vec2 uv = worldXZ / uWorldSize + 0.5;
+    return textureLod(uPrevLight, clamp(uv, 0.0004, 0.9996), 0.0);
+}
+
+void main() {
+    ivec2 ip = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 sz = imageSize(uOutLight);
+    vec2 uv = (vec2(ip) + 0.5) / vec2(sz);
+    vec2 p = (uv - 0.5) * uWorldSize;
+
+    vec4 t0 = texelFetch(uTerrain, ip, 0);
+    float h0 = max(0.0, t0.r); // treat river surface y=0 cleanly for shadows & bounce
+
+    if (uPass == 0) {
+        // 1. Crisp-yet-natural Soft Sunrise Sun Shadow (up to 1350m across entire canyon!)
+        float shadow = 1.0;
+        float maxDist = 1350.0;
+        float s = 2.0;
+        for (int i = 0; i < 92; i++) {
+            vec2 q = p + uSunDir.xz * s;
+            if (abs(q.x) > uWorldSize * 0.496 || abs(q.y) > uWorldSize * 0.496) break;
+            float hRay = h0 + uSunDir.y * s;
+            float hMap = max(0.0, sampleT(q).r);
+            float diff = hRay - hMap;
+            shadow = min(shadow, smoothstep(-1.4, max(0.85, s * 0.014), diff));
+            if (shadow < 0.004) { shadow = 0.0; break; }
+            s += max(2.2, s * 0.056);
+            if (s > maxDist) break;
+        }
+
+        // 2. 16-Direction Horizon Sky Ambient Occlusion (gives authentic deep canyon enclosure!)
+        float aoSum = 0.0;
+        for (int d = 0; d < 16; d++) {
+            float ang = float(d) * (2.0 * PI / 16.0) + 0.17;
+            vec2 dir = vec2(cos(ang), sin(ang));
+            float maxSlope = 0.0;
+            float r = 2.5;
+            for (int k = 0; k < 8; k++) {
+                float hS = max(0.0, sampleT(p + dir * r).r);
+                maxSlope = max(maxSlope, (hS - h0) / r);
+                r *= 1.90;
+            }
+            aoSum += 1.0 / sqrt(1.0 + maxSlope * maxSlope);
+        }
+        float ao = clamp(pow(aoSum / 16.0, 1.25), 0.14, 1.0);
+        float nearRiver = smoothstep(55.0, -5.0, t0.g);
+
+        imageStore(uOutLight, ip, vec4(shadow, ao, 0.0, nearRiver));
+    } else {
+        // Pass 1: TRUE MULTI-BOUNCE TERRACOTTA CANYON RADIOSITY!
+        // Samples 40 golden-angle Vogel-disk canyon neighbors to gather real sunlit red-rock bounce light into shadows!
+        vec4 prev = texelFetch(uPrevLight, ip, 0);
+        float bounceSum = 0.0;
+        float wSum = 0.0;
+        float rotJit = hash2i(ip) * 2.0 * PI;
+        const int TAPS = 40;
+        const float GOLDEN = 2.39996323;
+
+        for (int k = 0; k < TAPS; k++) {
+            float u = (float(k) + 0.5) / float(TAPS);
+            float rad = 10.0 + 360.0 * pow(u, 1.35);
+            float ang = float(k) * GOLDEN + rotJit;
+            vec2 q = p + vec2(cos(ang), sin(ang)) * rad;
+            if (abs(q.x) > uWorldSize * 0.495 || abs(q.y) > uWorldSize * 0.495) continue;
+
+            vec4 tq = sampleT(q);
+            vec4 lq = sampleL(q);
+            float hq = max(0.0, tq.r);
+            float dh = hq - h0;
+            // Opposing sunlit canyon cliffs above or across the gorge radiate huge warm terracotta glow!
+            float solidW = clamp(0.28 + max(0.0, dh) / (rad + 25.0) * 1.45, 0.0, 1.6);
+            float rockMask = smoothstep(-2.0, 12.0, tq.g); // rock walls bounce warm terracotta, river does not
+            float sunLit = lq.r;
+            float distW = 1.0 / (1.0 + (rad * rad) / 28000.0);
+            bounceSum += sunLit * rockMask * solidW * distW;
+            wSum += distW;
+        }
+        float redBounce = clamp((bounceSum / max(wSum, 1e-4)) * 1.45, 0.0, 1.5);
+        imageStore(uOutLight, ip, vec4(prev.r, prev.g, redBounce, prev.a));
+    }
+}

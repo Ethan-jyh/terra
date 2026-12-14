@@ -1,0 +1,75 @@
+#include "math.glsl"
+
+// Pre-bake 4096x4096 RGBA32F Lighting for Wonder 2 (Zhangjiajie Cloud-Sea Pillars):
+// R = crisp golden-hour sunrise sun shadow (0..1)
+// G = 16-direction deep gorge horizon sky AO (0..1)
+// B = soft golden cloud-sea upward bounce light illuminating lower sandstone shafts (0..1)
+// A = valley openness (0..1, guides where cloud sea pools thickest between pillars!)
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform sampler2D uTerrain;
+layout(rgba32f, binding = 0) uniform writeonly image2D uOutLight;
+
+uniform float uWorldSize;
+uniform vec3 uSunDir;
+
+vec4 sampleT(vec2 worldXZ) {
+    vec2 uv = worldXZ / uWorldSize + 0.5;
+    return textureLod(uTerrain, clamp(uv, 0.0004, 0.9996), 0.0);
+}
+
+void main() {
+    ivec2 ip = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 sz = imageSize(uOutLight);
+    vec2 uv = (vec2(ip) + 0.5) / vec2(sz);
+    vec2 p = (uv - 0.5) * uWorldSize;
+
+    vec4 t0 = texelFetch(uTerrain, ip, 0);
+    float h0 = t0.r;
+
+    // 1. Crisp Golden-Hour Sunrise Shadow across towering sandstone pillars (up to 1200m!)
+    float shadow = 1.0;
+    float maxDist = 1200.0;
+    float s = 1.8;
+    for (int i = 0; i < 96; i++) {
+        vec2 q = p + uSunDir.xz * s;
+        if (abs(q.x) > uWorldSize * 0.496 || abs(q.y) > uWorldSize * 0.496) break;
+        float hRay = h0 + uSunDir.y * s;
+        float hMap = sampleT(q).r;
+        float diff = hRay - hMap;
+        shadow = min(shadow, smoothstep(-1.4, max(0.85, s * 0.015), diff));
+        if (shadow < 0.004) { shadow = 0.0; break; }
+        s += max(2.0, s * 0.052);
+        if (s > maxDist) break;
+    }
+
+    // 2. 16-Direction Deep Gorge Horizon Sky AO
+    float aoSum = 0.0;
+    for (int d = 0; d < 16; d++) {
+        float ang = float(d) * (2.0 * PI / 16.0) + 0.17;
+        vec2 dir = vec2(cos(ang), sin(ang));
+        float maxSlope = 0.0;
+        float r = 2.5;
+        for (int k = 0; k < 8; k++) {
+            float hS = sampleT(p + dir * r).r;
+            maxSlope = max(maxSlope, (hS - h0) / r);
+            r *= 1.88;
+        }
+        aoSum += 1.0 / sqrt(1.0 + maxSlope * maxSlope);
+    }
+    float ao = clamp(pow(aoSum / 16.0, 1.25), 0.14, 1.0);
+
+    // 3. Soft sunlit golden cloud-sea bounce light shining UP onto shadowed cliff undersides (y = 115..265m)
+    float cloudBounce = smoothstep(85.0, 138.0, h0) * smoothstep(325.0, 155.0, h0) * (0.35 + 0.65 * ao);
+
+    // 4. Open valley fraction (high in deep wide chasms, low inside dense rock walls)
+    float openSum = 0.0;
+    for (int k = 0; k < 12; k++) {
+        float ang = float(k) * (2.0 * PI / 12.0);
+        float hN = sampleT(p + vec2(cos(ang), sin(ang)) * 34.0).r;
+        openSum += smoothstep(185.0, 115.0, hN);
+    }
+    float valleyOpen = openSum / 12.0;
+
+    imageStore(uOutLight, ip, vec4(shadow, ao, cloudBounce, valleyOpen));
+}

@@ -1,0 +1,72 @@
+#include "math.glsl"
+
+// Pre-bake 4096x4096 RGBA32F Alpine Lighting:
+// R = crisp directional alpine sun shadow (1900m reach across towering 930m massif!),
+// G = 16-dir horizon sky ambient occlusion,
+// B = snow-peak & meadow sunlit bounce light,
+// A = concave couloir curvature (used for razor-sharp snow gullies & rocky crevices!).
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform sampler2D uTerrain;
+layout(rgba32f, binding = 0) uniform writeonly image2D uOutLight;
+
+uniform float uWorldSize;
+uniform vec3 uSunDir;
+
+float sampleH(vec2 worldXZ) {
+    vec2 uv = worldXZ / uWorldSize + 0.5;
+    return max(0.0, textureLod(uTerrain, clamp(uv, 0.0004, 0.9996), 0.0).r);
+}
+
+void main() {
+    ivec2 ip = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 sz = imageSize(uOutLight);
+    vec2 uv = (vec2(ip) + 0.5) / vec2(sz);
+    vec2 p = (uv - 0.5) * uWorldSize;
+
+    float h0 = sampleH(p);
+
+    // 1. Long-reach crisp mountain sun shadow (1950m)
+    float shadow = 1.0;
+    float maxDist = 1950.0;
+    float s = 2.5;
+    for (int i = 0; i < 104; i++) {
+        vec2 q = p + uSunDir.xz * s;
+        if (abs(q.x) > uWorldSize * 0.496 || abs(q.y) > uWorldSize * 0.496) break;
+        float hRay = h0 + uSunDir.y * s;
+        float hMap = sampleH(q);
+        float diff = hRay - hMap;
+        shadow = min(shadow, smoothstep(-1.5, max(1.1, s * 0.015), diff));
+        if (shadow < 0.004) { shadow = 0.0; break; }
+        s += max(2.8, s * 0.052);
+        if (s > maxDist) break;
+    }
+
+    // 2. 16-direction horizon sky AO
+    float aoSum = 0.0;
+    for (int d = 0; d < 16; d++) {
+        float ang = float(d) * (2.0 * PI / 16.0) + 0.13;
+        vec2 dir = vec2(cos(ang), sin(ang));
+        float maxSlope = 0.0;
+        float r = 4.0;
+        for (int k = 0; k < 8; k++) {
+            float hS = sampleH(p + dir * r);
+            maxSlope = max(maxSlope, (hS - h0) / r);
+            r *= 1.95;
+        }
+        aoSum += 1.0 / sqrt(1.0 + maxSlope * maxSlope);
+    }
+    float ao = clamp(pow(aoSum / 16.0, 1.18), 0.16, 1.0);
+
+    // 3. Multi-scale concavity for realistic snow-packed glacial couloirs & scree gullies!
+    float hAvg1 = 0.25 * (sampleH(p + vec2(4.0, 0.0)) + sampleH(p - vec2(4.0, 0.0))
+                        + sampleH(p + vec2(0.0, 4.0)) + sampleH(p - vec2(0.0, 4.0)));
+    float hAvg2 = 0.25 * (sampleH(p + vec2(18.0, 0.0)) + sampleH(p - vec2(18.0, 0.0))
+                        + sampleH(p + vec2(0.0, 18.0)) + sampleH(p - vec2(0.0, 18.0)));
+    float concav = clamp((hAvg1 - h0) * 0.45 + (hAvg2 - h0) * 0.16, -2.5, 2.5);
+
+    // Sunlit snow/valley bounce fill
+    float bounce = clamp((1.0 - ao) * 0.65 + smoothstep(280.0, 720.0, h0) * 0.35, 0.0, 1.0);
+
+    imageStore(uOutLight, ip, vec4(shadow, ao, bounce, concav));
+}

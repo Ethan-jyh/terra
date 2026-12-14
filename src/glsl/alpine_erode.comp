@@ -1,0 +1,67 @@
+// Glacial & Hydraulic Alpine Erosion (4096x4096) — carves razor-sharp snow couloirs, scree fans & dendritic alpine gullies
+// while preserving jagged granite arêtes and locking the turquoise glacial lake bed untouched!
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform sampler2D uInTerrain;
+layout(rgba32f, binding = 0) uniform writeonly image2D uOutTerrain;
+uniform float uCellSize;
+uniform int uIter;
+
+void main() {
+    ivec2 ip = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 sz = imageSize(uOutTerrain);
+    vec4 c = texelFetch(uInTerrain, ip, 0);
+
+    if (ip.x <= 1 || ip.y <= 1 || ip.x >= sz.x - 2 || ip.y >= sz.y - 2) {
+        imageStore(uOutTerrain, ip, c);
+        return;
+    }
+
+    float hC = c.r;
+    // Keep glacial lake & stream bathymetry untouched
+    if (c.g < 4.0 || hC < 1.2) {
+        imageStore(uOutTerrain, ip, c);
+        return;
+    }
+
+    float hL  = texelFetch(uInTerrain, ip + ivec2(-1,  0), 0).r;
+    float hR  = texelFetch(uInTerrain, ip + ivec2( 1,  0), 0).r;
+    float hD  = texelFetch(uInTerrain, ip + ivec2( 0, -1), 0).r;
+    float hU  = texelFetch(uInTerrain, ip + ivec2( 0,  1), 0).r;
+    float hDL = texelFetch(uInTerrain, ip + ivec2(-1, -1), 0).r;
+    float hDR = texelFetch(uInTerrain, ip + ivec2( 1, -1), 0).r;
+    float hUL = texelFetch(uInTerrain, ip + ivec2(-1,  1), 0).r;
+    float hUR = texelFetch(uInTerrain, ip + ivec2( 1,  1), 0).r;
+
+    float slope = length(vec2(hR - hL, hU - hD)) / (2.0 * uCellSize);
+    float avgN  = 0.125 * (hL + hR + hD + hU + hDL + hDR + hUL + hUR);
+    float curv  = hC - avgN; // negative = concave couloir/gully, positive = convex knife-edge ridge!
+
+    // Freeze-thaw scree slumping on mid slopes (keeps razor granite peaks > 1.7 steep!)
+    float bedrockLock = 1.0 - smoothstep(1.35, 2.25, slope) * 0.72;
+    float talusThresh = uCellSize * 0.92;
+    float d[8] = float[8](
+        hC - hL, hC - hR, hC - hD, hC - hU,
+        (hC - hDL) * 0.7071, (hC - hDR) * 0.7071, (hC - hUL) * 0.7071, (hC - hUR) * 0.7071
+    );
+
+    float totalOut = 0.0, totalIn = 0.0;
+    for (int k = 0; k < 8; k++) {
+        if (d[k] > talusThresh) totalOut += (d[k] - talusThresh);
+        else if (-d[k] > talusThresh) totalIn += (-d[k] - talusThresh);
+    }
+    float dhTalus = (totalIn - totalOut) * 0.055 * bedrockLock;
+
+    // Hydraulic snowmelt gully incision in concave channels + alluvial fan deposition at valley bottoms
+    float gullyIncise  = -smoothstep(0.25, 1.35, slope) * smoothstep(-0.01, -0.35, curv) * 0.095 * bedrockLock;
+    float fanDeposit   = smoothstep(0.32, 0.08, slope) * max(0.0, -curv) * 0.045;
+
+    float hNew = max(0.35, hC + dhTalus + gullyIncise + fanDeposit);
+
+    // Accumulate snow pack inside concave high-altitude glacial couloirs & cirque bowls!
+    float snowAdd = smoothstep(320.0, 520.0, hNew) * smoothstep(-0.005, -0.18, curv) * 0.065
+                  - smoothstep(1.25, 2.15, slope) * 0.05;
+    float snowNew = clamp(c.b + snowAdd, 0.0, 1.0);
+
+    imageStore(uOutTerrain, ip, vec4(hNew, c.g, snowNew, c.a));
+}

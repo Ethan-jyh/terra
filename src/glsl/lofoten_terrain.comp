@@ -1,0 +1,112 @@
+#include "math.glsl"
+
+// Wonder 4: Norway Lofoten Golden-Sunset Fjord (Reinefjord / Olstinden) — 4096x4096 over 3400m x 3400m!
+// Iconic sheer pyramidal Lofoten coastal granite horns rising directly out of the dark Norwegian Sea,
+// rocky moss-and-spruce skerries, winding sheltered fjord bay transitioning to open North Atlantic swells!
+// R = elevation (m, sea bed < 0), G = shelterMask (0 = open Atlantic swell, 1 = glassy sheltered fjord bay),
+// B = snowCouloirMask (0..1), A = coastDist (m, <0 underwater).
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+layout(rgba32f, binding = 0) uniform writeonly image2D uOutTerrain;
+
+uniform float uWorldSize; // 3400.0 m
+
+// Razor-sharp coastal Lofoten granite horn (Olstinden / Reinebringen sheer knife-edge pyramid plunging straight into the sea!)
+float lofotenHorn(vec2 p, vec2 center, vec2 radii, float angle, float peakH, float seed) {
+    vec2 q = p - center;
+    float ca = cos(angle), sa = sin(angle);
+    vec2 r = vec2(q.x * ca + q.y * sa, -q.x * sa + q.y * ca);
+    vec2 rn = r / radii;
+    float d2 = dot(rn, rn);
+    if (d2 > 2.5) return 0.0;
+
+    float env = pow(max(0.0, 1.0 - d2 / 2.35), 1.32);
+    float ang = atan(rn.y, rn.x);
+    // Iconic 3-to-4 bladed glacial pyramidal arêtes (classic Reinefjord silhouette!)
+    float aretes = pow(abs(cos(ang * 2.0 + seed + 0.35 * fbm2(p * 0.0028 + seed, 3, 0.52))), 0.62);
+    float cirque = smoothstep(0.16, 0.85, length(rn)) * (1.0 - aretes) * 0.42;
+
+    vec2 wp = p * 0.0022 + (vec2(fbm2(p * 0.0012 + seed, 3, 0.52), fbm2(p * 0.0012 + seed + 5.9, 3, 0.52)) - 0.5) * 0.52;
+    float rMacro = ridged2(wp, 5, 0.57);
+    float rMid   = ridged2(p * 0.0068 + vec2(seed * 2.1, -seed * 1.9), 4, 0.56);
+    float rFine  = ridged2(p * 0.019 + vec2(-seed, seed * 3.4), 3, 0.54);
+
+    float baseCone = max(0.0, 1.0 - length(rn) * 0.85);
+    float horn = pow(baseCone, 1.05) * (0.74 + 0.36 * aretes - cirque * 0.85);
+    float detail = rMacro * 0.46 + rMid * 0.34 + rFine * 0.20;
+
+    return peakH * env * (horn * 0.74 + detail * 0.44 * (0.35 + 0.65 * baseCone));
+}
+
+// Low craggy glaciated granite skerry islet poking out of the fjord bay (authentic Hamnøy / Sakrisøy islets!)
+float skerryIslet(vec2 p, vec2 center, vec2 radii, float angle, float hMax, float seed) {
+    vec2 q = p - center;
+    float ca = cos(angle), sa = sin(angle);
+    vec2 r = vec2(q.x * ca + q.y * sa, -q.x * sa + q.y * ca);
+    vec2 rn = r / radii;
+    float warp = (fbm2(p * 0.018 + seed * 4.1, 4, 0.55) - 0.5) * 0.45;
+    float d = length(rn) + warp;
+    if (d > 1.45) return 0.0;
+    float rock = ridged2(p * 0.032 + seed * 2.7, 3, 0.55);
+    return smoothstep(1.30, 0.32, d) * hMax * (0.72 + 0.42 * rock);
+}
+
+void main() {
+    ivec2 ip = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 sz = imageSize(uOutTerrain);
+    vec2 uv = (vec2(ip) + 0.5) / vec2(sz);
+    vec2 p = (uv - 0.5) * uWorldSize;
+
+    // Sweeping dramatic Reinefjord water channel curving from open foreground bay right toward the sunset horizon gap!
+    float chanX = 75.0 * sin(p.y * 0.0016 + 0.35) + 45.0 * smoothstep(200.0, -900.0, p.y);
+    float chanW = mix(340.0, 225.0, smoothstep(850.0, -750.0, p.y));
+    float dChan = abs(p.x - chanX) - chanW;
+
+    // HERO LOFOTEN FJORD PEAKS rising straight out of the Arctic sea (authentic 48..56 deg Olstinden / Reinebringen proportions!)
+    // 1. Olstinden-inspired iconic central-left pyramidal peak (545m sheer out of dark fjord bay!)
+    float pOlstind = lofotenHorn(p, vec2(-325.0, -360.0), vec2(560.0, 520.0),  0.42, 545.0, 1.4);
+    // 2. Towering serrated Reinebringen ridge wall sweeping across the right-back fjord flank (585m!)
+    float pReine1  = lofotenHorn(p, vec2( 645.0, -240.0), vec2(660.0, 580.0), -0.35, 585.0, 3.9);
+    float pReine2  = lofotenHorn(p, vec2( 780.0, -820.0), vec2(680.0, 620.0),  0.24, 560.0, 6.2);
+    // 3. Dramatic foreground left headland framing the sheltered bay (395m)
+    float pLeftFg  = lofotenHorn(p, vec2(-840.0,  290.0), vec2(640.0, 620.0), -0.48, 395.0, 8.7);
+    // 4. Foreground right mossy granite promontory jutting into the golden waves (265m)
+    float pRightFg = lofotenHorn(p, vec2( 760.0,  520.0), vec2(540.0, 520.0),  0.52, 265.0, 11.3);
+    // 5. Distant snow-veined Lofoten Wall peaks along the far left horizon (leaving blazing golden sunset sea gap center-right!)
+    float pBackL   = lofotenHorn(p, vec2(-820.0, -980.0), vec2(740.0, 640.0),  0.18, 525.0, 14.1);
+    float pBackC   = lofotenHorn(p, vec2(-160.0,-1240.0), vec2(520.0, 480.0), -0.22, 435.0, 17.5);
+
+    float peaks = max(
+        max(max(pOlstind, pReine1), max(pReine2, pLeftFg)),
+        max(max(pRightFg, pBackL), pBackC)
+    );
+
+    // Picturesque low coastal rocky skerries & islets scattered naturally across the foreground fjord bay!
+    float sk1 = skerryIslet(p, vec2(-185.0,  310.0), vec2(92.0,  52.0),  0.38, 32.0, 21.3);
+    float sk2 = skerryIslet(p, vec2( 225.0,  165.0), vec2(78.0,  46.0), -0.45, 26.0, 24.7);
+    float sk3 = skerryIslet(p, vec2(  68.0, -110.0), vec2(58.0,  34.0),  0.72, 19.0, 28.1);
+    float sk4 = skerryIslet(p, vec2(-315.0,  620.0), vec2(115.0, 68.0), -0.20, 44.0, 31.4);
+    float sk5 = skerryIslet(p, vec2( 310.0,  590.0), vec2(95.0,  58.0),  0.55, 36.0, 34.8);
+    float skerries = max(max(max(sk1, sk2), max(sk3, sk4)), sk5);
+
+    // Subtidal seabed depth (-38m deep fjord channel -> sloping up onto rocky coastal shelves)
+    float seaBed = -38.0 + 14.0 * fbm2(p * 0.0035, 3, 0.54);
+    // Keep main fjord water channel open where peaks do not explicitly jut out
+    float chanOpen = smoothstep(-60.0, 140.0, dChan);
+    float hLand = max(peaks * mix(0.18, 1.0, chanOpen), skerries);
+
+    // Smooth coastal shoreline transition from deep dark seabed up through rocky wet intertidal zone to sheer peaks!
+    float landMask = smoothstep(4.0, 32.0, hLand);
+    float h = mix(seaBed, hLand - 14.0, landMask);
+    // Make sure skerries punch cleanly above y=0 with crisp rocky intertidal rims
+    h = max(h, skerries - 5.0);
+
+    // Shelter mask: sheltered inner fjord & behind skerries = glassy sunset mirror (1.0), open foreground bay = rolling FFT swells (0.0)
+    float innerShelter = smoothstep(780.0, -220.0, p.y);
+    float coastShelter = smoothstep(-140.0, 12.0, h);
+    float shelterMask  = clamp(max(innerShelter * 0.82, coastShelter * 0.72), 0.0, 1.0);
+
+    // Arctic snow-dusted couloirs above y = 175m
+    float snowMask = smoothstep(185.0, 420.0, h + (fbm2(p * 0.007, 3, 0.5) - 0.5) * 110.0);
+
+    imageStore(uOutTerrain, ip, vec4(h, shelterMask, snowMask, h));
+}

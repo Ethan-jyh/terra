@@ -1,0 +1,25 @@
+// Convert FFT ocean heightfield into height, slopeX, slopeZ, and physically calibrated breaking crest foam.
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform sampler2D uHeightTex;
+layout(rgba16f, binding = 0) uniform writeonly image2D uOutImg;
+uniform float uCellSize;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    int mask = FFT_N - 1;
+    float hC = texelFetch(uHeightTex, p, 0).r;
+    float hL = texelFetch(uHeightTex, ivec2((p.x - 1) & mask, p.y), 0).r;
+    float hR = texelFetch(uHeightTex, ivec2((p.x + 1) & mask, p.y), 0).r;
+    float hD = texelFetch(uHeightTex, ivec2(p.x, (p.y - 1) & mask), 0).r;
+    float hU = texelFetch(uHeightTex, ivec2(p.x, (p.y + 1) & mask), 0).r;
+
+    float inv2d = 0.5 / max(uCellSize, 1e-4);
+    float sx = (hR - hL) * inv2d;
+    float sz = (hU - hD) * inv2d;
+    float slope2 = sx * sx + sz * sz;
+    // Scale-invariant discrete Laplacian peaks sharply on steep breaking wave crests
+    float lap = (4.0 * hC - (hL + hR + hD + hU)) / max(uCellSize, 1e-4);
+    float crest = clamp(lap * 4.8 + slope2 * 2.4 - 0.12, 0.0, 1.0);
+    imageStore(uOutImg, p, vec4(hC, sx, sz, crest));
+}

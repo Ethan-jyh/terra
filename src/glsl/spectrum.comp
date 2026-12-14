@@ -1,0 +1,83 @@
+// Radix-2 Stockham/Cooley-Tukey 1D IFFT Compute Shader for 2D Ocean Wave Spectrum Synthesis.
+layout(local_size_x = FFT_N, local_size_y = 1, local_size_z = 1) in;
+
+layout(binding = 0) uniform sampler2D uH0Tex;   // (h0.re, h0.im, omega, 0)
+layout(binding = 1) uniform sampler2D uRowTex;  // intermediate row-FFT complex RG32F
+layout(rg32f, binding = 0) uniform writeonly image2D uOutImg;
+
+uniform int uPass;   // 0 = horizontal + time evolution, 1 = vertical
+uniform float uTime;
+
+shared vec2 ping[FFT_N];
+shared vec2 pong[FFT_N];
+
+vec2 cmul(vec2 a, vec2 b) {
+    return vec2(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
+}
+
+uint bitrev(uint x) {
+    uint r = 0u;
+    for (int i = 0; i < FFT_BITS; i++) {
+        r = (r << 1u) | (x & 1u);
+        x >>= 1u;
+    }
+    return r;
+}
+
+void main() {
+    uint i = gl_LocalInvocationID.x;
+    uint row = gl_WorkGroupID.y;
+    uint rev = bitrev(i);
+
+    vec2 val;
+    if (uPass == 0) {
+        // Evolve Hermitian spectrum in time: h(k,t) = h0(k)*e^{iwt} + conj(h0(-k))*e^{-iwt}
+        ivec2 p1 = ivec2(int(rev), int(row));
+        ivec2 p2 = ivec2((FFT_N - int(rev)) & (FFT_N - 1), (FFT_N - int(row)) & (FFT_N - 1));
+        vec4 s1 = texelFetch(uH0Tex, p1, 0);
+        vec4 s2 = texelFetch(uH0Tex, p2, 0);
+        float ph = s1.z * uTime;
+        float c = cos(ph), sn = sin(ph);
+        vec2 ePos = vec2(c, sn);
+        vec2 eNeg = vec2(c, -sn);
+        val = cmul(s1.xy, ePos) + cmul(vec2(s2.x, -s2.y), eNeg);
+    } else {
+        // Read transposed column from Pass 0 output
+        val = texelFetch(uRowTex, ivec2(int(row), int(rev)), 0).xy;
+    }
+
+    ping[i] = val;
+    barrier();
+
+    bool usePing = true;
+    for (int stage = 0; stage < FFT_BITS; stage++) {
+        uint halfSize = 1u << uint(stage);
+        uint blockSize = halfSize << 1u;
+        uint k = i & (halfSize - 1u);
+        uint blockStart = (i / blockSize) * blockSize;
+        uint i0 = blockStart + k;
+        uint i1 = i0 + halfSize;
+        bool upper = (i & halfSize) != 0u;
+
+        float angle = 2.0 * 3.14159265359 * float(k) / float(blockSize); // +2pi for IFFT
+        vec2 tw = vec2(cos(angle), sin(angle));
+
+        vec2 a = usePing ? ping[i0] : pong[i0];
+        vec2 b = usePing ? ping[i1] : pong[i1];
+        vec2 tb = cmul(b, tw);
+        vec2 res = upper ? (a - tb) : (a + tb);
+
+        if (usePing) pong[i] = res;
+        else ping[i] = res;
+        usePing = !usePing;
+        barrier();
+    }
+
+    vec2 outVal = usePing ? ping[i] : pong[i];
+    if (uPass == 0) {
+        imageStore(uOutImg, ivec2(int(i), int(row)), vec4(outVal, 0.0, 0.0));
+    } else {
+        // Normalize 1/N^2? Our initial spectrum already scaled by 2pi/L, scale cleanly by 1.0/FFT_N
+        imageStore(uOutImg, ivec2(int(row), int(i)), vec4(outVal / float(FFT_N), 0.0, 0.0));
+    }
+}

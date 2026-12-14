@@ -1,0 +1,65 @@
+// Steep-Preserving Canyon Cliff & Hydraulic Talus Rill Erosion (4096x4096).
+// Keeps vertical Navajo Sandstone cliffs razor-sheer (tan > 1.8) while incising crisp dendritic rain rills
+// into the 32-deg talus scree fans and depositing realistic alluvial aprons along the Colorado River banks!
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(binding = 0) uniform sampler2D uInTerrain;
+layout(rgba32f, binding = 0) uniform writeonly image2D uOutTerrain;
+uniform float uCellSize;
+uniform int uIter;
+
+void main() {
+    ivec2 ip = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 sz = imageSize(uOutTerrain);
+    vec4 c = texelFetch(uInTerrain, ip, 0);
+
+    if (ip.x <= 1 || ip.y <= 1 || ip.x >= sz.x - 2 || ip.y >= sz.y - 2) {
+        imageStore(uOutTerrain, ip, c);
+        return;
+    }
+
+    float hC = c.r;
+    // Never disturb the Colorado River channel below water level
+    if (c.g < 0.8 || hC < 0.5) {
+        imageStore(uOutTerrain, ip, c);
+        return;
+    }
+
+    float hL  = texelFetch(uInTerrain, ip + ivec2(-1,  0), 0).r;
+    float hR  = texelFetch(uInTerrain, ip + ivec2( 1,  0), 0).r;
+    float hD  = texelFetch(uInTerrain, ip + ivec2( 0, -1), 0).r;
+    float hU  = texelFetch(uInTerrain, ip + ivec2( 0,  1), 0).r;
+    float hDL = texelFetch(uInTerrain, ip + ivec2(-1, -1), 0).r;
+    float hDR = texelFetch(uInTerrain, ip + ivec2( 1, -1), 0).r;
+    float hUL = texelFetch(uInTerrain, ip + ivec2(-1,  1), 0).r;
+    float hUR = texelFetch(uInTerrain, ip + ivec2( 1,  1), 0).r;
+
+    float slope = length(vec2(hR - hL, hU - hD)) / (2.0 * uCellSize);
+    // Vertical sandstone cliffs (slope > 1.65) resist slumping; loose talus aprons (slope 0.35..1.45) shed scree & carve rills!
+    float bedrockLock = 1.0 - smoothstep(1.35, 2.25, slope) * (1.0 - c.b * 0.65);
+
+    float talusThresh = uCellSize * mix(1.45, 0.68, c.b);
+    float d[8] = float[8](
+        hC - hL, hC - hR, hC - hD, hC - hU,
+        (hC - hDL) * 0.7071, (hC - hDR) * 0.7071, (hC - hUL) * 0.7071, (hC - hUR) * 0.7071
+    );
+
+    float totalOut = 0.0;
+    float totalIn = 0.0;
+    for (int k = 0; k < 8; k++) {
+        if (d[k] > talusThresh) totalOut += (d[k] - talusThresh);
+        else if (-d[k] > talusThresh) totalIn += (-d[k] - talusThresh);
+    }
+    float dhTalus = (totalIn - totalOut) * 0.062 * bedrockLock;
+
+    // Hydraulic desert flash-flood rill carving on talus aprons & canyon rim washes
+    float avgN = 0.125 * (hL + hR + hD + hU + hDL + hDR + hUL + hUR);
+    float curv = hC - avgN;
+    float rillIncise = -smoothstep(0.20, 0.95, slope) * smoothstep(-0.015, -0.28, curv) * 0.065 * bedrockLock;
+    float rillDeposit = smoothstep(0.35, 0.08, slope) * max(0.0, -curv) * 0.035;
+
+    float hNew = max(0.15, hC + dhTalus + rillIncise + rillDeposit);
+    float screeNew = clamp(c.b + max(0.0, dhTalus + rillDeposit) * 0.32 - max(0.0, -rillIncise) * 0.18, 0.0, 1.0);
+
+    imageStore(uOutTerrain, ip, vec4(hNew, c.g, screeNew, c.a));
+}
